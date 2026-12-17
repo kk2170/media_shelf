@@ -41,6 +41,54 @@ export async function pickImportFile() {
   return typeof selected === 'string' ? selected : null;
 }
 
+export async function pickImportImage() {
+  const selected = await open({
+    directory: false,
+    multiple: false,
+    title: '取り込む画像を選択',
+    filters: [
+      {
+        name: 'Image files',
+        extensions: ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'tif', 'tiff', 'avif', 'heic']
+      }
+    ]
+  });
+
+  return typeof selected === 'string' ? selected : null;
+}
+
+export async function pickImportVideo() {
+  const selected = await open({
+    directory: false,
+    multiple: false,
+    title: '取り込む動画を選択',
+    filters: [
+      {
+        name: 'Video files',
+        extensions: ['mp4', 'mov', 'm4v', 'webm', 'mkv', 'avi']
+      }
+    ]
+  });
+
+  return typeof selected === 'string' ? selected : null;
+}
+
+export async function pickImportComic() {
+  const selected = await open({
+    directory: false,
+    multiple: false,
+    title: '取り込む漫画ZIPを選択',
+    filters: [
+      {
+        name: 'Comic files',
+        extensions: ['zip', 'cbz']
+      }
+    ]
+  });
+
+  return typeof selected === 'string' ? selected : null;
+}
+
 export async function loadMediaItems() {
   return invoke<MediaItem[]>('load_media_items');
 }
@@ -68,6 +116,10 @@ export async function createTag(
   color: string | null
 ) {
   return invoke<Tag>('create_tag', { categoryId, name, description, color });
+}
+
+export async function deleteMedia(mediaId: number) {
+  return invoke<void>('delete_media', { mediaId });
 }
 
 export async function setMediaTags(mediaId: number, tagIds: number[]) {

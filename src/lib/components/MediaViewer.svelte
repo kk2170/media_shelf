@@ -101,17 +101,6 @@
     return preview.width > preview.height ? '横長' : '縦長';
   }
 
-  function sourceDirectory(currentItem: MediaItem | null) {
-    const path = currentItem?.sourcePath ?? currentItem?.filePath;
-    if (!path) {
-      return '不明';
-    }
-
-    const normalized = path.replace(/\\/g, '/');
-    const lastSlashIndex = normalized.lastIndexOf('/');
-    return lastSlashIndex > 0 ? normalized.slice(0, lastSlashIndex) : normalized;
-  }
-
   function comicReadStatus(currentItem: MediaItem | null): 'unread' | 'reading' | 'completed' | null {
     if (!isComic(currentItem)) {
       return null;
@@ -314,10 +303,6 @@
           <div class="fact-card">
             <small>管理方式</small>
             <strong>{item.sourcePath ? 'コピー管理' : '外部参照（旧データ）'}</strong>
-          </div>
-          <div class="fact-card">
-            <small>保存元フォルダ</small>
-            <strong>{sourceDirectory(item)}</strong>
           </div>
         </div>
       </div>

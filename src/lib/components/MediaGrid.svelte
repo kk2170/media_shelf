@@ -6,10 +6,9 @@
 
   const dispatch = createEventDispatcher<{
     comicFilter: { filter: 'all' | 'unread' | 'reading' | 'completed' };
+    delete: MediaItem;
     durationFilter: { filter: 'all' | 'short' | 'medium' | 'long' };
-    folderFilter: { filter: string };
-    importFile: void;
-    import: void;
+    openViewer: MediaItem;
     orientationFilter: { filter: 'all' | 'portrait' | 'landscape' | 'square' };
     resolutionFilter: { filter: 'all' | 'small' | 'medium' | 'large' };
     search: { query: string };
@@ -30,22 +29,38 @@ export let typeFilter: 'all' | 'image' | 'video' | 'comic' = 'all';
 export let orientationFilter: 'all' | 'portrait' | 'landscape' | 'square' = 'all';
 export let durationFilter: 'all' | 'short' | 'medium' | 'long' = 'all';
 export let resolutionFilter: 'all' | 'small' | 'medium' | 'large' = 'all';
-export let folderFilter = 'all';
 let uniqueSeriesNames: string[] = [];
 let imageCount = 0;
 let videoCount = 0;
 let comicCount = 0;
-let uniqueFolders: string[] = [];
+let contextMenu: { x: number; y: number; item: MediaItem } | null = null;
 
   $: imageCount = items.filter((item) => item.fileType === 'image').length;
   $: videoCount = items.filter((item) => item.fileType === 'video').length;
   $: comicCount = items.filter((item) => item.fileType === 'comic').length;
-  $: uniqueFolders = [...new Set(items.map((item) => folderPath(item)).filter(Boolean))].sort();
 
   $: uniqueSeriesNames = [...new Set(items.map((item) => item.seriesName).filter((name): name is string => name != null))].sort();
 
   function handleSelect(item: MediaItem) {
     dispatch('select', item);
+  }
+
+  function handleOpenViewer(item: MediaItem) {
+    dispatch('openViewer', item);
+  }
+
+  function handleContextMenu(event: MouseEvent, item: MediaItem) {
+    event.preventDefault();
+    contextMenu = { x: event.clientX, y: event.clientY, item };
+  }
+
+  function handleDelete(item: MediaItem) {
+    dispatch('delete', item);
+    contextMenu = null;
+  }
+
+  function closeContextMenu() {
+    contextMenu = null;
   }
 
   function handleSearchInput(event: Event) {
@@ -76,19 +91,6 @@ let uniqueFolders: string[] = [];
     if (item.fileType === 'video') return '動画';
     if (item.fileType === 'comic') return '漫画';
     return '画像';
-  }
-
-  function folderPath(item: MediaItem) {
-    const rawPath = item.sourcePath ?? item.filePath;
-    const normalizedPath = rawPath.replace(/\\/g, '/');
-    const lastSlashIndex = normalizedPath.lastIndexOf('/');
-    return lastSlashIndex > 0 ? normalizedPath.slice(0, lastSlashIndex) : normalizedPath;
-  }
-
-  function folderLabel(path: string) {
-    const normalizedPath = path.replace(/\\/g, '/');
-    const parts = normalizedPath.split('/').filter(Boolean);
-    return parts.at(-1) ?? path;
   }
 
   function orientationLabel(item: MediaItem) {
@@ -175,15 +177,6 @@ let uniqueFolders: string[] = [];
     <div>
       <h2>ライブラリ</h2>
       <p>{runtimeLabel || '画像・動画・漫画をまとめて閲覧・整理できます。'}</p>
-      <p class="subtle-note">取り込んだメディアはアプリ管理フォルダへコピーして保持します。</p>
-    </div>
-    <div class="header-actions">
-      <button on:click={() => dispatch('importFile')} disabled={busy}>
-        {busy ? '取り込み中...' : 'ファイルを取り込む'}
-      </button>
-      <button on:click={() => dispatch('import')} disabled={busy}>
-        {busy ? '取り込み中...' : 'フォルダを取り込む'}
-      </button>
     </div>
   </div>
 
@@ -260,18 +253,6 @@ let uniqueFolders: string[] = [];
     </div>
   </div>
 
-  {#if uniqueFolders.length > 0}
-    <label class="filter-row folder-filter">
-      <span>フォルダ</span>
-      <select value={folderFilter} on:change={(event) => dispatch('folderFilter', { filter: (event.currentTarget as HTMLSelectElement).value })}>
-        <option value="all">すべてのフォルダ</option>
-        {#each uniqueFolders as path}
-          <option value={path}>{folderLabel(path)}</option>
-        {/each}
-      </select>
-    </label>
-  {/if}
-
   {#if comicCount > 0}
     <div class="filter-row">
       <span>漫画の読書状態</span>
@@ -314,6 +295,8 @@ let uniqueFolders: string[] = [];
           class:selected={item.id === selectedId}
           class="tile"
           on:click={() => handleSelect(item)}
+          on:dblclick={() => handleOpenViewer(item)}
+          on:contextmenu={(event) => handleContextMenu(event, item)}
         >
           <div class="thumb">
             {#if preview?.thumbnailUrl}
@@ -361,17 +344,33 @@ let uniqueFolders: string[] = [];
             {#if item.seriesName}
               <small class="sub-name">シリーズ: {item.seriesName}</small>
             {/if}
-            <small class="sub-name">フォルダ: {folderLabel(folderPath(item))}</small>
             {#if isComic(item) && item.sourceTitle}
               <small class="sub-name">元ファイル: {item.fileName}</small>
             {/if}
             {#if preview?.width != null && preview?.height != null}
               <small>{preview.width} × {preview.height}</small>
             {/if}
-            <span>{item.filePath}</span>
           </div>
         </button>
       {/each}
+    </div>
+  {/if}
+
+  {#if contextMenu}
+    {@const menu = contextMenu}
+    <div class="context-menu-overlay" on:click={closeContextMenu} on:contextmenu|preventDefault>
+      <div
+        class="context-menu"
+        style="left: {menu.x}px; top: {menu.y}px;"
+        on:click|stopPropagation
+      >
+        <button on:click={() => handleOpenViewer(menu.item)}>
+          大きいビューで開く
+        </button>
+        <button class="danger" on:click={() => handleDelete(menu.item)}>
+          削除
+        </button>
+      </div>
     </div>
   {/if}
 </section>
@@ -387,17 +386,8 @@ let uniqueFolders: string[] = [];
   }
 
   .panel-header {
-    display: flex;
-    justify-content: space-between;
-    gap: 1rem;
-    align-items: flex-start;
-  }
-
-  .header-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.6rem;
-    justify-content: flex-end;
+    display: grid;
+    gap: 0.5rem;
   }
 
   h2 {
@@ -408,10 +398,6 @@ let uniqueFolders: string[] = [];
   p {
     margin: 0.35rem 0 0;
     color: #94a3b8;
-  }
-
-  .subtle-note {
-    font-size: 0.82rem;
   }
 
   .library-stats {
@@ -517,15 +503,6 @@ let uniqueFolders: string[] = [];
   .filter-row span {
     color: #cbd5e1;
     font-size: 0.88rem;
-  }
-
-  .folder-filter select {
-    border: 1px solid rgba(148, 163, 184, 0.2);
-    border-radius: 12px;
-    padding: 0.8rem 0.9rem;
-    background: rgba(15, 23, 42, 0.45);
-    color: #cbd5e1;
-    font: inherit;
   }
 
   .filter-buttons {
@@ -710,5 +687,46 @@ let uniqueFolders: string[] = [];
 
   .tile:focus-visible {
     border-color: rgba(125, 211, 252, 0.85);
+  }
+
+  .context-menu-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 200;
+  }
+
+  .context-menu {
+    position: fixed;
+    display: grid;
+    gap: 0.25rem;
+    padding: 0.5rem;
+    border-radius: 12px;
+    background: rgba(15, 23, 42, 0.95);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    z-index: 201;
+    min-width: 160px;
+  }
+
+  .context-menu button {
+    border: none;
+    border-radius: 8px;
+    padding: 0.6rem 1rem;
+    background: rgba(30, 41, 59, 0.8);
+    color: #cbd5e1;
+    font: inherit;
+    cursor: pointer;
+    text-align: left;
+  }
+
+  .context-menu button:hover {
+    background: rgba(56, 189, 248, 0.2);
+  }
+
+  .context-menu button.danger {
+    color: #fecaca;
+  }
+
+  .context-menu button.danger:hover {
+    background: rgba(220, 38, 38, 0.2);
   }
 </style>

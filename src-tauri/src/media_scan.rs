@@ -376,12 +376,8 @@ pub fn import_media_file(app: AppHandle, file_path: String) -> Result<ImportMedi
 
     let canonical_path = fs::canonicalize(&path).unwrap_or(path.clone());
     let Some(file_type) = detect_media_type(&canonical_path) else {
-        return Err("対応している画像または動画ファイルを選択してください。".to_string());
+        return Err("対応している画像・動画・漫画ファイルを選択してください。".to_string());
     };
-
-    if file_type == "comic" {
-        return Err("単一ファイル取り込みは画像・動画専用です。漫画はフォルダ取り込みを利用してください。".to_string());
-    }
 
     let managed_media_root = db::managed_media_root(&app).map_err(|error| error.to_string())?;
     let mut connection = db::connect(&app).map_err(|error| error.to_string())?;
@@ -618,6 +614,68 @@ pub fn set_media_tags(app: AppHandle, media_id: i64, tag_ids: Vec<i64>) -> Resul
         .ok_or_else(|| "更新後のメディアを読み込めませんでした。".to_string())
 }
 
+#[tauri::command(rename_all = "camelCase")]
+pub fn delete_media(app: AppHandle, media_id: i64) -> Result<(), String> {
+    let mut connection = db::connect(&app).map_err(|error| error.to_string())?;
+    let transaction = connection.transaction().map_err(|error| error.to_string())?;
+
+    let (file_type, file_path, metadata_json): (String, String, Option<String>) = transaction
+        .query_row(
+            "SELECT file_type, file_path, metadata_json FROM media WHERE id = ?1 LIMIT 1",
+            [media_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .map_err(|error| error.to_string())?;
+
+    transaction
+        .execute("DELETE FROM media_tags WHERE media_id = ?1", [media_id])
+        .map_err(|error| error.to_string())?;
+
+    transaction
+        .execute("DELETE FROM media WHERE id = ?1", [media_id])
+        .map_err(|error| error.to_string())?;
+
+    transaction.commit().map_err(|error| error.to_string())?;
+
+    // アプリ管理フォルダ内のファイルのみディスクから削除する。
+    // 外部参照（旧データ）のオリジナルファイルはDBから紐付けを外すだけに留める。
+    let managed_root = db::managed_media_root(&app)
+        .map_err(|error| error.to_string())
+        .map(|root| fs::canonicalize(&root).unwrap_or(root))?;
+    let path = fs::canonicalize(&file_path).unwrap_or_else(|_| PathBuf::from(&file_path));
+    if !path.starts_with(&managed_root) {
+        return Ok(());
+    }
+
+    if file_type == "comic" && parse_comic_metadata(metadata_json.as_deref()).is_some() {
+        if let Some(archive_dir) = path.parent() {
+            // 同じディレクトリに他の漫画がある可能性があるので、このアーカイブ用の
+            // 展開先サブディレクトリだけを削除する（import_comic_archive と同一規則）。
+            let archive_identifier = path
+                .file_name()
+                .and_then(|value| value.to_str())
+                .map(sanitize_file_name)
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| "comic_zip".to_string());
+            let pages_dir = archive_dir
+                .join("__comic_pages")
+                .join(format!("{}_pages", archive_identifier));
+            let _ = fs::remove_dir_all(&pages_dir);
+        }
+    }
+
+    let _ = fs::remove_file(&path);
+    if let Some(parent) = path.parent() {
+        if let Ok(entries) = fs::read_dir(parent) {
+            if entries.count() == 0 {
+                let _ = fs::remove_dir(parent);
+            }
+        }
+    }
+
+    Ok(())
+}
+
 fn build_library_snapshot(connection: &Connection) -> Result<LibrarySnapshot, rusqlite::Error> {
     Ok(LibrarySnapshot {
         media_items: list_media_items(connection)?,
@@ -804,23 +862,16 @@ fn map_constraint_error(error: rusqlite::Error, fallback: &str) -> String {
 }
 
 fn copy_into_managed_library(
-    root: &Path,
+    _root: &Path,
     source_path: &Path,
     import_directory: &Path,
 ) -> Result<PathBuf, Box<dyn std::error::Error>> {
-    let relative_path = source_path
-        .strip_prefix(root)
-        .ok()
-        .filter(|path| !path.as_os_str().is_empty())
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| {
-            source_path
-                .file_name()
-                .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from("file"))
-        });
+    let file_name = source_path
+        .file_name()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("file"));
 
-    let destination_path = unique_destination_path(import_directory.join(relative_path));
+    let destination_path = unique_destination_path(import_directory.join(file_name));
     if let Some(parent) = destination_path.parent() {
         fs::create_dir_all(parent)?;
     }

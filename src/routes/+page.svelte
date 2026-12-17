@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { listen } from '@tauri-apps/api/event';
 
   import MediaGrid from '$lib/components/MediaGrid.svelte';
   import MediaViewer from '$lib/components/MediaViewer.svelte';
@@ -10,12 +11,15 @@
   import {
     createTag,
     createTagCategory,
+    deleteMedia,
     importMediaFile,
     importMediaFolder,
     isTauriApp,
     loadLibrarySnapshot,
-    pickImportFile,
     pickImportDirectory,
+    pickImportImage,
+    pickImportVideo,
+    pickImportComic,
     setComicProgress,
     setMediaSeries,
     setMediaSourceFromUrl,
@@ -43,12 +47,13 @@
   let orientationFilter: 'all' | 'portrait' | 'landscape' | 'square' = 'all';
   let durationFilter: 'all' | 'short' | 'medium' | 'long' = 'all';
   let resolutionFilter: 'all' | 'small' | 'medium' | 'large' = 'all';
-  let folderFilter = 'all';
   let selectedFilterTagIds: number[] = [];
   let filteredMediaItems: MediaItem[] = [];
   let selectedMediaTagIds: number[] = [];
   let comicProgressSaveTimer: ReturnType<typeof setTimeout> | null = null;
   let comicProgressSaveSequence = 0;
+  let showHelp = false;
+  let viewerItem: MediaItem | null = null;
 
   function displayName(item: MediaItem) {
     return item.fileType === 'comic' && item.sourceTitle ? item.sourceTitle : item.fileName;
@@ -135,13 +140,6 @@
     return 'large';
   }
 
-  function itemFolderPath(item: MediaItem) {
-    const rawPath = item.sourcePath ?? item.filePath;
-    const normalizedPath = rawPath.replace(/\\/g, '/');
-    const lastSlashIndex = normalizedPath.lastIndexOf('/');
-    return lastSlashIndex > 0 ? normalizedPath.slice(0, lastSlashIndex) : normalizedPath;
-  }
-
   $: filteredMediaItems = $mediaItems.filter((item) =>
     selectedFilterTagIds.every((tagId) => item.tagIds.includes(tagId)) &&
     itemSearchText(item).includes(searchQuery.trim().toLocaleLowerCase('ja-JP')) &&
@@ -149,7 +147,6 @@
     (orientationFilter === 'all' || itemOrientation(item) === orientationFilter) &&
     (durationFilter === 'all' || (item.fileType === 'video' && itemDurationBucket(item) === durationFilter)) &&
     (resolutionFilter === 'all' || (item.fileType === 'image' && itemResolutionBucket(item) === resolutionFilter)) &&
-    (folderFilter === 'all' || itemFolderPath(item) === folderFilter) &&
     (comicReadFilter === 'all' || comicReadStatus(item) === comicReadFilter) &&
     (seriesFilter === 'all' || item.seriesName === seriesFilter)
   );
@@ -174,6 +171,12 @@
     }
 
     await refreshLibrarySnapshot();
+
+    listen('menu-import-image', () => handleImportImage());
+    listen('menu-import-video', () => handleImportVideo());
+    listen('menu-import-comic', () => handleImportComic());
+    listen('menu-import-folder', () => handleImport());
+    listen('menu-about', () => showHelp = true);
   });
 
   async function refreshLibrarySnapshot() {
@@ -223,15 +226,15 @@
     }
   }
 
-  async function handleImportFile() {
+  async function importSingleFile(pick: () => Promise<string | null>, label: string) {
     if (!isTauriApp()) {
-      errorMessage = 'ファイル取り込みは Tauri デスクトップアプリで実行してください。';
+      errorMessage = `${label}取り込みは Tauri デスクトップアプリで実行してください。`;
       return;
     }
 
     errorMessage = '';
 
-    const filePath = await pickImportFile();
+    const filePath = await pick();
     if (!filePath) {
       runtimeLabel = 'ファイル選択をキャンセルしました。';
       return;
@@ -246,10 +249,22 @@
       runtimeLabel = `${filePath} を取り込みました。`;
       lastImportSummary = result.totalImported > 0 ? '1 件を新規登録' : 'すでに登録済みのため追加はありません';
     } catch (error) {
-      errorMessage = error instanceof Error ? error.message : 'ファイル取り込みに失敗しました。';
+      errorMessage = error instanceof Error ? error.message : `${label}取り込みに失敗しました。`;
     } finally {
       busy = false;
     }
+  }
+
+  function handleImportImage() {
+    return importSingleFile(pickImportImage, '画像');
+  }
+
+  function handleImportVideo() {
+    return importSingleFile(pickImportVideo, '動画');
+  }
+
+  function handleImportComic() {
+    return importSingleFile(pickImportComic, '漫画');
   }
 
   async function handleCreateCategory(event: CustomEvent<{ name: string; color: string | null }>) {
@@ -399,10 +414,6 @@
     resolutionFilter = event.detail.filter;
   }
 
-  function handleFolderFilter(event: CustomEvent<{ filter: string }>) {
-    folderFilter = event.detail.filter;
-  }
-
   async function handleUpdateSeries(event: CustomEvent<{ mediaId: number; seriesName: string }>) {
     if (!isTauriApp()) {
       return;
@@ -440,6 +451,42 @@
         errorMessage = error instanceof Error ? error.message : '最終閲覧時刻の更新に失敗しました。';
       });
   }
+
+  function handleOpenViewer(event: CustomEvent<MediaItem>) {
+    viewerItem = event.detail;
+  }
+
+  async function handleDelete(event: CustomEvent<MediaItem>) {
+    if (!isTauriApp()) {
+      return;
+    }
+
+    const item = event.detail;
+    const confirmed = window.confirm(
+      `${item.fileName} をライブラリから削除しますか？\n\n` +
+        'アプリ管理フォルダ内のファイルはディスクからも削除されます。' +
+        '（外部参照の旧データは紐付けの解除のみ）'
+    );
+    if (!confirmed) {
+      return;
+    }
+
+    busy = true;
+    errorMessage = '';
+
+    try {
+      await deleteMedia(item.id);
+      if (viewerItem?.id === item.id) {
+        viewerItem = null;
+      }
+      await refreshLibrarySnapshot();
+      runtimeLabel = `${item.fileName} を削除しました。`;
+    } catch (error) {
+      errorMessage = error instanceof Error ? error.message : 'メディアの削除に失敗しました。';
+    } finally {
+      busy = false;
+    }
+  }
 </script>
 
 <svelte:head>
@@ -451,30 +498,35 @@
 </svelte:head>
 
 <div class="page-shell">
-  <header class="hero">
-    <div>
-      <span class="eyebrow">MVP foundation</span>
-      <h1>Media Shelf</h1>
-      <p>
-        ローカルメディアを「人物」「作品」「用途」などの意味付きタグで管理するための
-        Tauri + Svelte + SQLite のライブラリアプリです。画像・動画・漫画を同じ棚で整理できます。
-      </p>
-    </div>
-
-    <div class="status-card">
-      <strong>今回の着手範囲</strong>
-      <ul>
-        <li>SQLiteスキーマ追加</li>
-        <li>取り込み時にアプリ管理フォルダへコピー保存</li>
-        <li>フォルダ選択 + 画像 / 動画 / 漫画スキャン</li>
-        <li>画像表示・動画再生・漫画ZIPページ送り閲覧</li>
-        <li>SQLite保存済みライブラリの一覧表示</li>
-        <li>タグカテゴリ作成・タグ作成・タグ付け</li>
-        <li>タグ・種別・向き・シリーズ検索</li>
-      </ul>
-      <p class="summary">{lastImportSummary}</p>
+  <header class="top-bar">
+    <h1>Media Shelf</h1>
+    <div class="top-actions">
+      <span class="summary">{lastImportSummary}</span>
     </div>
   </header>
+
+  {#if showHelp}
+    <div class="help-overlay" on:click={() => showHelp = false}>
+      <div class="help-modal" on:click|stopPropagation>
+        <button class="close-btn" on:click={() => showHelp = false}>✕</button>
+        <h2>Media Shelf</h2>
+        <p>
+          ローカルメディアを「人物」「作品」「用途」などの意味付きタグで管理するための
+          Tauri + Svelte + SQLite のライブラリアプリです。画像・動画・漫画を同じ棚で整理できます。
+        </p>
+        <strong>機能一覧</strong>
+        <ul>
+          <li>SQLiteスキーマ追加</li>
+          <li>取り込み時にアプリ管理フォルダへコピー保存</li>
+          <li>フォルダ選択 + 画像 / 動画 / 漫画スキャン</li>
+          <li>画像表示・動画再生・漫画ZIPページ送り閲覧</li>
+          <li>SQLite保存済みライブラリの一覧表示</li>
+          <li>タグカテゴリ作成・タグ作成・タグ付け</li>
+          <li>タグ・種別・向き・シリーズ検索</li>
+        </ul>
+      </div>
+    </div>
+  {/if}
 
   <main class="workspace">
     <div class="sidebar">
@@ -506,17 +558,15 @@
         selectedId={$selectedMediaId}
         comicReadFilter={comicReadFilter}
         durationFilter={durationFilter}
-        folderFilter={folderFilter}
         typeFilter={typeFilter}
         orientationFilter={orientationFilter}
         resolutionFilter={resolutionFilter}
         seriesFilter={seriesFilter}
         searchQuery={searchQuery}
         on:comicFilter={handleComicFilter}
+        on:delete={handleDelete}
         on:durationFilter={handleDurationFilter}
-        on:folderFilter={handleFolderFilter}
-        on:import={handleImport}
-        on:importFile={handleImportFile}
+        on:openViewer={handleOpenViewer}
         on:orientationFilter={handleOrientationFilter}
         on:resolutionFilter={handleResolutionFilter}
         on:search={handleSearch}
@@ -534,6 +584,22 @@
       />
     </div>
   </main>
+
+  {#if viewerItem}
+    <div class="viewer-overlay" on:click={() => viewerItem = null}>
+      <div class="viewer-modal" on:click|stopPropagation>
+        <button class="viewer-close" on:click={() => viewerItem = null}>✕</button>
+        <MediaViewer
+          item={viewerItem}
+          busy={busy}
+          progressMessage={comicProgressMessage}
+          on:comicProgress={handleComicProgress}
+          on:resolveSource={handleResolveSource}
+          on:updateSeries={handleUpdateSeries}
+        />
+      </div>
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -548,64 +614,94 @@
 
   .page-shell {
     min-height: 100vh;
-    padding: 2rem;
+    padding: 1rem 2rem 2rem;
     box-sizing: border-box;
     display: grid;
-    gap: 1.5rem;
-  }
-
-  .hero {
-    display: grid;
-    grid-template-columns: minmax(0, 1.8fr) minmax(280px, 0.9fr);
     gap: 1rem;
-    align-items: stretch;
   }
 
-  .eyebrow {
-    display: inline-flex;
-    margin-bottom: 0.65rem;
-    padding: 0.35rem 0.65rem;
-    border-radius: 999px;
-    background: rgba(56, 189, 248, 0.12);
-    color: #7dd3fc;
+  .top-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 0.5rem 0;
+  }
+
+  .top-bar h1 {
+    margin: 0;
+    font-size: 1.5rem;
+  }
+
+  .top-actions {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+  }
+
+  .summary {
+    color: #94a3b8;
     font-size: 0.85rem;
   }
 
-  h1 {
-    margin: 0;
-    font-size: clamp(2rem, 4vw, 3.2rem);
+  .help-overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(2, 6, 23, 0.7);
+    display: grid;
+    place-items: center;
+    z-index: 100;
   }
 
-  .hero p {
-    max-width: 60rem;
-    margin: 0.85rem 0 0;
+  .help-modal {
+    position: relative;
+    max-width: 480px;
+    width: 90%;
+    padding: 2rem;
+    border-radius: 20px;
+    background: rgba(15, 23, 42, 0.95);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    display: grid;
+    gap: 1rem;
+  }
+
+  .close-btn {
+    position: absolute;
+    top: 1rem;
+    right: 1rem;
+    width: 2rem;
+    height: 2rem;
+    display: grid;
+    place-items: center;
+    border: none;
+    border-radius: 50%;
+    background: rgba(148, 163, 184, 0.2);
+    color: #cbd5e1;
+    cursor: pointer;
+    font-size: 1rem;
+    padding: 0;
+  }
+
+  .help-modal h2 {
+    margin: 0;
+    font-size: 1.3rem;
+  }
+
+  .help-modal p {
+    margin: 0;
     color: #cbd5e1;
     line-height: 1.7;
   }
 
-  .status-card {
-    padding: 1.25rem;
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 20px;
-    background: rgba(15, 23, 42, 0.65);
-  }
-
-  .status-card strong {
+  .help-modal strong {
     display: block;
-    margin-bottom: 0.7rem;
+    margin-top: 0.5rem;
   }
 
-  .status-card ul {
+  .help-modal ul {
     margin: 0;
     padding-left: 1.1rem;
     color: #cbd5e1;
     line-height: 1.7;
-  }
-
-  .summary {
-    margin-top: 0.85rem;
-    color: #94a3b8;
-    line-height: 1.5;
   }
 
   .workspace {
@@ -622,7 +718,6 @@
   }
 
   @media (max-width: 980px) {
-    .hero,
     .workspace {
       grid-template-columns: 1fr;
     }
@@ -630,5 +725,62 @@
     .page-shell {
       padding: 1rem;
     }
+  }
+
+  .viewer-overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(2, 6, 23, 0.85);
+    display: grid;
+    place-items: center;
+    z-index: 300;
+  }
+
+  .viewer-modal {
+    position: relative;
+    width: 95vw;
+    height: 95vh;
+    overflow: auto;
+    border-radius: 16px;
+    background: rgba(15, 23, 42, 0.95);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  .viewer-close {
+    position: absolute;
+    top: 1rem;
+    right: 1rem;
+    width: 2.5rem;
+    height: 2.5rem;
+    display: grid;
+    place-items: center;
+    border: none;
+    border-radius: 50%;
+    background: rgba(148, 163, 184, 0.2);
+    color: #cbd5e1;
+    cursor: pointer;
+    font-size: 1.2rem;
+    padding: 0;
+    z-index: 10;
+  }
+
+  .viewer-close:hover {
+    background: rgba(148, 163, 184, 0.4);
+  }
+
+  .viewer-modal :global(.panel) {
+    border: none;
+    border-radius: 0;
+    min-height: 95vh;
+  }
+
+  .viewer-modal :global(.stage) {
+    min-height: 50vh;
+    max-height: 70vh;
+  }
+
+  .viewer-modal :global(.stage img),
+  .viewer-modal :global(.stage video) {
+    max-height: 65vh;
   }
 </style>

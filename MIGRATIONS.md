@@ -42,6 +42,7 @@ fn migrate_media_table(connection: &Connection) -> Result<(), Box<dyn std::error
 | v0.1.0 (patch) | `source_url`, `source_title`, `thumbnail_path` (migration) | URL title fetching for comics |
 | v0.1.0 (patch) | `metadata_json` (migration) | Comic page metadata storage |
 | **v0.2.0** | `series_name`, `completed_at`, `last_viewed_at` | Series grouping, read completion tracking |
+| v0.3.0 / v0.4.0 | (none) | No schema changes. v0.4.0 adds media deletion (DB rows cascade to `media_tags` / `notes`; disk files removed only inside the managed media root), native menu, asset-protocol playback |
 
 ## Rules for future schema changes
 
